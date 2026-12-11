@@ -18,6 +18,7 @@ type Employee struct {
 	Month       int     // Месяц (1-12)
 	HoursWorked float64 // Количество проработанных часов за месяц (0-730)
 	HourlyRate  float64 // Почасовой тариф (руб./час)
+	UserID      int     // ID пользователя, которому доступна запись (0 = только админ)
 }
 
 const (

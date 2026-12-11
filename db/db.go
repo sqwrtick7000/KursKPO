@@ -56,6 +56,28 @@ func (d *Database) migrate() error {
 	if _, err := d.conn.Exec(schema); err != nil {
 		return err
 	}
+
+	// Миграция: добавляем колонку user_id если её ещё нет
+	var hasUserID bool
+	rows, err := d.conn.Query("PRAGMA table_info(employees)")
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var cid int
+			var name, ctype string
+			var notnull int
+			var dflt sql.NullString
+			var pk int
+			rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk)
+			if name == "user_id" {
+				hasUserID = true
+			}
+		}
+	}
+	if !hasUserID {
+		d.conn.Exec("ALTER TABLE employees ADD COLUMN user_id INTEGER DEFAULT 0")
+	}
+
 	// Создать учётную запись администратора по умолчанию если нет ни одного
 	var count int
 	d.conn.QueryRow("SELECT COUNT(*) FROM users WHERE role=1").Scan(&count)
@@ -142,10 +164,23 @@ func (d *Database) DeleteUser(id int) error {
 
 // ─────────────────────────── СОТРУДНИКИ ─────────────────────────────────────
 
-// GetAllEmployees возвращает все записи о сотрудниках
+// GetAllEmployees возвращает все записи о сотрудниках (для админа)
 func (d *Database) GetAllEmployees() ([]models.Employee, error) {
 	rows, err := d.conn.Query(
-		"SELECT id, full_name, tab_number, year, month, hours_worked, hourly_rate FROM employees ORDER BY id",
+		"SELECT id, full_name, tab_number, year, month, hours_worked, hourly_rate, user_id FROM employees ORDER BY id",
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanEmployees(rows)
+}
+
+// GetEmployeesByUserID возвращает записи, доступные конкретному пользователю
+func (d *Database) GetEmployeesByUserID(userID int) ([]models.Employee, error) {
+	rows, err := d.conn.Query(
+		"SELECT id, full_name, tab_number, year, month, hours_worked, hourly_rate, user_id FROM employees WHERE user_id=? ORDER BY id",
+		userID,
 	)
 	if err != nil {
 		return nil, err
@@ -157,8 +192,8 @@ func (d *Database) GetAllEmployees() ([]models.Employee, error) {
 // AddEmployee добавляет запись о сотруднике
 func (d *Database) AddEmployee(e models.Employee) error {
 	_, err := d.conn.Exec(
-		"INSERT INTO employees (full_name, tab_number, year, month, hours_worked, hourly_rate) VALUES (?,?,?,?,?,?)",
-		e.FullName, e.TabNumber, e.Year, e.Month, e.HoursWorked, e.HourlyRate,
+		"INSERT INTO employees (full_name, tab_number, year, month, hours_worked, hourly_rate, user_id) VALUES (?,?,?,?,?,?,?)",
+		e.FullName, e.TabNumber, e.Year, e.Month, e.HoursWorked, e.HourlyRate, e.UserID,
 	)
 	return err
 }
@@ -166,8 +201,8 @@ func (d *Database) AddEmployee(e models.Employee) error {
 // UpdateEmployee обновляет запись о сотруднике
 func (d *Database) UpdateEmployee(e models.Employee) error {
 	_, err := d.conn.Exec(
-		"UPDATE employees SET full_name=?, tab_number=?, year=?, month=?, hours_worked=?, hourly_rate=? WHERE id=?",
-		e.FullName, e.TabNumber, e.Year, e.Month, e.HoursWorked, e.HourlyRate, e.ID,
+		"UPDATE employees SET full_name=?, tab_number=?, year=?, month=?, hours_worked=?, hourly_rate=?, user_id=? WHERE id=?",
+		e.FullName, e.TabNumber, e.Year, e.Month, e.HoursWorked, e.HourlyRate, e.UserID, e.ID,
 	)
 	return err
 }
@@ -179,12 +214,18 @@ func (d *Database) DeleteEmployee(id int) error {
 }
 
 // SearchEmployees ищет записи по ФИО или табельному номеру (подстрока)
-func (d *Database) SearchEmployees(query string) ([]models.Employee, error) {
+func (d *Database) SearchEmployees(query string, userID int) ([]models.Employee, error) {
 	like := "%" + query + "%"
-	rows, err := d.conn.Query(
-		"SELECT id, full_name, tab_number, year, month, hours_worked, hourly_rate FROM employees WHERE full_name LIKE ? OR tab_number LIKE ? ORDER BY full_name",
-		like, like,
-	)
+	var q string
+	var args []interface{}
+	if userID > 0 {
+		q = "SELECT id, full_name, tab_number, year, month, hours_worked, hourly_rate, user_id FROM employees WHERE (full_name LIKE ? OR tab_number LIKE ?) AND user_id=? ORDER BY full_name"
+		args = []interface{}{like, like, userID}
+	} else {
+		q = "SELECT id, full_name, tab_number, year, month, hours_worked, hourly_rate, user_id FROM employees WHERE full_name LIKE ? OR tab_number LIKE ? ORDER BY full_name"
+		args = []interface{}{like, like}
+	}
+	rows, err := d.conn.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +234,7 @@ func (d *Database) SearchEmployees(query string) ([]models.Employee, error) {
 }
 
 // SortEmployees возвращает сотрудников, отсортированных по указанному полю
-func (d *Database) SortEmployees(field, direction string) ([]models.Employee, error) {
+func (d *Database) SortEmployees(field, direction string, userID int) ([]models.Employee, error) {
 	allowed := map[string]bool{
 		"full_name": true, "tab_number": true, "year": true,
 		"month": true, "hours_worked": true, "hourly_rate": true,
@@ -204,9 +245,15 @@ func (d *Database) SortEmployees(field, direction string) ([]models.Employee, er
 	if direction != "ASC" && direction != "DESC" {
 		direction = "ASC"
 	}
-	rows, err := d.conn.Query(
-		fmt.Sprintf("SELECT id, full_name, tab_number, year, month, hours_worked, hourly_rate FROM employees ORDER BY %s %s", field, direction),
-	)
+	var q string
+	var args []interface{}
+	if userID > 0 {
+		q = fmt.Sprintf("SELECT id, full_name, tab_number, year, month, hours_worked, hourly_rate, user_id FROM employees WHERE user_id=? ORDER BY %s %s", field, direction)
+		args = []interface{}{userID}
+	} else {
+		q = fmt.Sprintf("SELECT id, full_name, tab_number, year, month, hours_worked, hourly_rate, user_id FROM employees ORDER BY %s %s", field, direction)
+	}
+	rows, err := d.conn.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -215,18 +262,27 @@ func (d *Database) SortEmployees(field, direction string) ([]models.Employee, er
 }
 
 // GetEmployeePeriodTotal возвращает суммарные выплаты (net) сотруднику за период
-func (d *Database) GetEmployeePeriodTotal(tabNumber string, yearFrom, monthFrom, yearTo, monthTo int) ([]models.Employee, float64, error) {
-	rows, err := d.conn.Query(
-		`SELECT id, full_name, tab_number, year, month, hours_worked, hourly_rate
+func (d *Database) GetEmployeePeriodTotal(tabNumber string, yearFrom, monthFrom, yearTo, monthTo, userID int) ([]models.Employee, float64, error) {
+	var q string
+	var args []interface{}
+	if userID > 0 {
+		q = `SELECT id, full_name, tab_number, year, month, hours_worked, hourly_rate, user_id
+		 FROM employees
+		 WHERE tab_number=? AND user_id=?
+		   AND (year*12+month) >= ?
+		   AND (year*12+month) <= ?
+		 ORDER BY year, month`
+		args = []interface{}{tabNumber, userID, yearFrom*12 + monthFrom, yearTo*12 + monthTo}
+	} else {
+		q = `SELECT id, full_name, tab_number, year, month, hours_worked, hourly_rate, user_id
 		 FROM employees
 		 WHERE tab_number=?
 		   AND (year*12+month) >= ?
 		   AND (year*12+month) <= ?
-		 ORDER BY year, month`,
-		tabNumber,
-		yearFrom*12+monthFrom,
-		yearTo*12+monthTo,
-	)
+		 ORDER BY year, month`
+		args = []interface{}{tabNumber, yearFrom*12 + monthFrom, yearTo*12 + monthTo}
+	}
+	rows, err := d.conn.Query(q, args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -247,7 +303,7 @@ func scanEmployees(rows *sql.Rows) ([]models.Employee, error) {
 	var result []models.Employee
 	for rows.Next() {
 		e := models.Employee{}
-		if err := rows.Scan(&e.ID, &e.FullName, &e.TabNumber, &e.Year, &e.Month, &e.HoursWorked, &e.HourlyRate); err != nil {
+		if err := rows.Scan(&e.ID, &e.FullName, &e.TabNumber, &e.Year, &e.Month, &e.HoursWorked, &e.HourlyRate, &e.UserID); err != nil {
 			return nil, err
 		}
 		result = append(result, e)
