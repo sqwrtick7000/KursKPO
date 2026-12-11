@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"salary_app/db"
 	"salary_app/models"
@@ -36,6 +37,21 @@ func employeeForm(title string, emp *models.Employee, database *db.Database, onS
 	rateEntry := widget.NewEntry()
 	rateEntry.SetPlaceHolder("20.00")
 
+	// Список пользователей для выбора доступа к записи
+	users, _ := database.GetAllUsers()
+	userOptions := []string{"— Только админ —"}
+	userIDs := []int{0}
+	for _, u := range users {
+		label := u.Login
+		if u.Role == models.RoleAdmin {
+			label += " (админ)"
+		}
+		userOptions = append(userOptions, label)
+		userIDs = append(userIDs, u.ID)
+	}
+	userSelect := widget.NewSelect(userOptions, nil)
+	userSelect.SetSelectedIndex(0)
+
 	if emp != nil {
 		fullNameEntry.SetText(emp.FullName)
 		tabEntry.SetText(emp.TabNumber)
@@ -43,6 +59,12 @@ func employeeForm(title string, emp *models.Employee, database *db.Database, onS
 		monthEntry.SetText(strconv.Itoa(emp.Month))
 		hoursEntry.SetText(fmt.Sprintf("%.2f", emp.HoursWorked))
 		rateEntry.SetText(fmt.Sprintf("%.2f", emp.HourlyRate))
+		for i, uid := range userIDs {
+			if uid == emp.UserID {
+				userSelect.SetSelectedIndex(i)
+				break
+			}
+		}
 	}
 
 	form := widget.NewForm(
@@ -52,6 +74,7 @@ func employeeForm(title string, emp *models.Employee, database *db.Database, onS
 		widget.NewFormItem("Месяц (1-12) *", monthEntry),
 		widget.NewFormItem("Часов отработано *", hoursEntry),
 		widget.NewFormItem("Почасовой тариф ($) *", rateEntry),
+		widget.NewFormItem("Доступ для пользователя", userSelect),
 	)
 
 	dlg := dialog.NewCustomConfirm(title, "Сохранить", "Отмена", form, func(ok bool) {
@@ -72,8 +95,16 @@ func employeeForm(title string, emp *models.Employee, database *db.Database, onS
 			showError("Введите корректные числовые значения", w)
 			return
 		}
+		if year > time.Now().Year() || year < 2007 {
+			showError("Неверное значение года", w)
+			return
+		}
 		if month < 1 || month > 12 {
 			showError("Месяц должен быть от 1 до 12", w)
+			return
+		}
+		if year == time.Now().Year() && month > int(time.Now().Month()) {
+			showError("Этот месяц еше не наступил", w)
 			return
 		}
 		if hours < 0 || hours > 730 {
@@ -85,6 +116,11 @@ func employeeForm(title string, emp *models.Employee, database *db.Database, onS
 			return
 		}
 
+		userIdx := userSelect.SelectedIndex()
+		if userIdx < 0 || userIdx >= len(userIDs) {
+			userIdx = 0
+		}
+
 		e := models.Employee{
 			FullName:    strings.TrimSpace(fullNameEntry.Text),
 			TabNumber:   strings.TrimSpace(tabEntry.Text),
@@ -92,6 +128,7 @@ func employeeForm(title string, emp *models.Employee, database *db.Database, onS
 			Month:       month,
 			HoursWorked: hours,
 			HourlyRate:  rate,
+			UserID:      userIDs[userIdx],
 		}
 		if emp != nil {
 			e.ID = emp.ID
@@ -109,7 +146,7 @@ func employeeForm(title string, emp *models.Employee, database *db.Database, onS
 		}
 		onSave()
 	}, w)
-	dlg.Resize(fyne.NewSize(500, 420))
+	dlg.Resize(fyne.NewSize(500, 470))
 	dlg.Show()
 }
 
@@ -173,7 +210,7 @@ func buildEmployeeTable(employees []models.Employee, onSelect func(int)) *widget
 
 // showError показывает диалог ошибки
 func showError(msg string, w fyne.Window) {
-	dialog.ShowError(fmt.Errorf(msg), w)
+	dialog.ShowError(fmt.Errorf("%s", msg), w)
 }
 
 // showInfo показывает информационный диалог

@@ -21,9 +21,9 @@ func ShowUserWindow(app fyne.App, database *db.Database, currentUser *models.Use
 
 	tabs := container.NewAppTabs(
 		container.NewTabItemWithIcon("Просмотр данных", theme.HomeIcon(),
-			buildUserViewTab(database, w)),
+			buildUserViewTab(database, currentUser, w)),
 		container.NewTabItemWithIcon("Расчёт за период", theme.SearchIcon(),
-			buildPeriodTab(database, w)),
+			buildPeriodTab(database, currentUser.ID, w)),
 	)
 	tabs.SetTabLocation(container.TabLocationLeading)
 
@@ -49,14 +49,14 @@ func ShowUserWindow(app fyne.App, database *db.Database, currentUser *models.Use
 }
 
 // buildUserViewTab строит вкладку просмотра данных для обычного пользователя
-func buildUserViewTab(database *db.Database, w fyne.Window) fyne.CanvasObject {
+func buildUserViewTab(database *db.Database, currentUser *models.User, w fyne.Window) fyne.CanvasObject {
 	var employees []models.Employee
 	var selectedIdx int = -1
 
 	tableHolder := container.NewMax()
 
 	refreshTable := func() {
-		emps, err := database.GetAllEmployees()
+		emps, err := database.GetEmployeesByUserID(currentUser.ID)
 		if err != nil {
 			showError("Ошибка загрузки данных: "+err.Error(), w)
 			return
@@ -105,7 +105,7 @@ func buildUserViewTab(database *db.Database, w fyne.Window) fyne.CanvasObject {
 			refreshTable()
 			return
 		}
-		emps, err := database.SearchEmployees(q)
+		emps, err := database.SearchEmployees(q, currentUser.ID)
 		if err != nil {
 			showError("Ошибка поиска: "+err.Error(), w)
 			return
@@ -131,7 +131,7 @@ func buildUserViewTab(database *db.Database, w fyne.Window) fyne.CanvasObject {
 	sortFields := []string{"Ф.И.О.", "Табельный №", "Год", "Месяц", "Часы", "Тариф"}
 	sortKeys := []string{"full_name", "tab_number", "year", "month", "hours_worked", "hourly_rate"}
 	sortBar := makeSortBar(sortFields, sortKeys, func(key, dir string) {
-		emps, err := database.SortEmployees(key, dir)
+		emps, err := database.SortEmployees(key, dir, currentUser.ID)
 		if err != nil {
 			showError("Ошибка сортировки: "+err.Error(), w)
 			return
@@ -143,9 +143,14 @@ func buildUserViewTab(database *db.Database, w fyne.Window) fyne.CanvasObject {
 		tableHolder.Refresh()
 	})
 
+	pdfBtn := widget.NewButtonWithIcon("Печать в PDF", theme.DocumentPrintIcon(), func() {
+		exportEmployeesToPDF(employees, "Мои расчёты заработной платы", w)
+	})
+
 	top := container.NewVBox(
 		container.NewHBox(taskBtn,
 			widget.NewButtonWithIcon("Обновить", theme.ViewRefreshIcon(), refreshTable),
+			pdfBtn,
 		),
 		searchBar,
 		sortBar,

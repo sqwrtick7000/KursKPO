@@ -26,7 +26,7 @@ func ShowAdminWindow(app fyne.App, database *db.Database, currentUser *models.Us
 		container.NewTabItemWithIcon("Пользователи", theme.AccountIcon(),
 			buildUsersTab(database, w)),
 		container.NewTabItemWithIcon("Расчёт за период", theme.SearchIcon(),
-			buildPeriodTab(database, w)),
+			buildPeriodTab(database, 0, w)),
 	)
 	tabs.SetTabLocation(container.TabLocationLeading)
 
@@ -107,7 +107,11 @@ func buildAdminEmployeesTab(database *db.Database, w fyne.Window) fyne.CanvasObj
 
 	refreshBtn := widget.NewButtonWithIcon("Обновить", theme.ViewRefreshIcon(), refreshTable)
 
-	btnBar := container.NewHBox(addBtn, editBtn, delBtn, refreshBtn)
+	pdfBtn := widget.NewButtonWithIcon("Печать в PDF", theme.DocumentPrintIcon(), func() {
+		exportEmployeesToPDF(employees, "Расчёт заработной платы — Вариант 6", w)
+	})
+
+	btnBar := container.NewHBox(addBtn, editBtn, delBtn, refreshBtn, pdfBtn)
 
 	// Поиск
 	searchEntry := widget.NewEntry()
@@ -118,7 +122,7 @@ func buildAdminEmployeesTab(database *db.Database, w fyne.Window) fyne.CanvasObj
 			refreshTable()
 			return
 		}
-		emps, err := database.SearchEmployees(q)
+		emps, err := database.SearchEmployees(q, 0)
 		if err != nil {
 			showError("Ошибка поиска: "+err.Error(), w)
 			return
@@ -144,7 +148,7 @@ func buildAdminEmployeesTab(database *db.Database, w fyne.Window) fyne.CanvasObj
 	sortFields := []string{"Ф.И.О.", "Табельный №", "Год", "Месяц", "Часы", "Тариф"}
 	sortKeys := []string{"full_name", "tab_number", "year", "month", "hours_worked", "hourly_rate"}
 	sortBar := makeSortBar(sortFields, sortKeys, func(key, dir string) {
-		emps, err := database.SortEmployees(key, dir)
+		emps, err := database.SortEmployees(key, dir, 0)
 		if err != nil {
 			showError("Ошибка сортировки: "+err.Error(), w)
 			return
@@ -319,7 +323,7 @@ func buildUsersTab(database *db.Database, w fyne.Window) fyne.CanvasObject {
 
 // ─────────────────── ВКЛАДКА: Расчёт за период ───────────────────────────────
 
-func buildPeriodTab(database *db.Database, w fyne.Window) fyne.CanvasObject {
+func buildPeriodTab(database *db.Database, userID int, w fyne.Window) fyne.CanvasObject {
 	tabEntry := widget.NewEntry()
 	tabEntry.SetPlaceHolder("Табельный номер сотрудника")
 
@@ -335,6 +339,7 @@ func buildPeriodTab(database *db.Database, w fyne.Window) fyne.CanvasObject {
 
 	resultText := widget.NewRichTextFromMarkdown("")
 	resultScroll := container.NewVScroll(resultText)
+	var periodEmps []models.Employee
 
 	calcBtn := widget.NewButtonWithIcon("Рассчитать", theme.ConfirmIcon(), func() {
 		tab := strings.TrimSpace(tabEntry.Text)
@@ -355,11 +360,13 @@ func buildPeriodTab(database *db.Database, w fyne.Window) fyne.CanvasObject {
 			return
 		}
 
-		emps, total, err := database.GetEmployeePeriodTotal(tab, yf, mf, yt, mt)
+		emps, total, err := database.GetEmployeePeriodTotal(tab, yf, mf, yt, mt, userID)
 		if err != nil {
+			periodEmps = nil
 			showError("Ошибка запроса: "+err.Error(), w)
 			return
 		}
+		periodEmps = emps
 		if len(emps) == 0 {
 			resultText.ParseMarkdown("**Данных по указанному сотруднику за этот период не найдено.**")
 			return
@@ -383,6 +390,10 @@ func buildPeriodTab(database *db.Database, w fyne.Window) fyne.CanvasObject {
 	})
 	calcBtn.Importance = widget.HighImportance
 
+	pdfBtn := widget.NewButtonWithIcon("Печать в PDF", theme.DocumentPrintIcon(), func() {
+		exportEmployeesToPDF(periodEmps, "Расчёт выплат за период", w)
+	})
+
 	form := container.NewVBox(
 		widget.NewLabelWithStyle("Расчёт выплат за период", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 		widget.NewSeparator(),
@@ -393,7 +404,7 @@ func buildPeriodTab(database *db.Database, w fyne.Window) fyne.CanvasObject {
 			widget.NewFormItem("По (год)", yearToEntry),
 			widget.NewFormItem("По (месяц)", monthToEntry),
 		),
-		calcBtn,
+		container.NewHBox(calcBtn, pdfBtn),
 		widget.NewSeparator(),
 	)
 
